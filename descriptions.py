@@ -143,6 +143,25 @@ def motif_par_regles(c):
     return ''
 
 
+# ─── PÉRIMÈTRE : coloris présents dans le flux GMC ─────────
+def mpns_flux_gmc():
+    """MPN (en majuscules) de toutes les offres du flux GMC, y compris celles en rupture web
+    mais en stock boutique (LIA). offer_id « product-jazonne-s7n45-39 » → « JAZONNE-S7N45 ».
+    Renvoie un ensemble vide si le flux n'est pas disponible (le job retombe alors sur le stock web)."""
+    chemin = getattr(config, 'FICHIER_FLUX_GMC', 'cache/flux_gmc.csv')
+    if not os.path.exists(chemin):
+        log.warning(f"Flux GMC introuvable ({chemin}) : périmètre limité au stock web")
+        return set()
+    mpns = set()
+    with open(chemin, newline='', encoding='utf-8-sig') as f:
+        for l in csv.DictReader(f, delimiter='|'):
+            oid = (l.get('offer_id') or l.get('id') or '').strip()
+            if oid:
+                mpns.add(re.sub(r'-[^-]+$', '', re.sub(r'^product-', '', oid, flags=re.I)).upper())
+    log.info(f"Flux GMC : {len(mpns)} coloris")
+    return mpns
+
+
 def appliquer(ligne, highlights, details):
     for i, col in enumerate(COLS_HL):
         ligne[col] = highlights[i] if i < len(highlights) else ''
@@ -219,8 +238,15 @@ def main():
         if l and l['description']:
             par_famille[c.get('Famille commerciale', '')].append(l['description'])
 
+    # Périmètre = coloris en stock web OU présents dans le flux GMC (offres en stock boutique seulement)
+    dans_gmc = mpns_flux_gmc()
     perimetre = {m.upper(): c for m, c in coloris.items()
-                 if c['_stock'] > 0 or not config.SEULEMENT_EN_STOCK}
+                 if c['_stock'] > 0 or not config.SEULEMENT_EN_STOCK or m.upper() in dans_gmc}
+    hors_catalogue = len(dans_gmc - {m.upper() for m in coloris})
+    log.info(f"Périmètre : {len(perimetre)} coloris "
+             f"({sum(1 for c in perimetre.values() if c['_stock'] <= 0)} sans stock web, présents dans GMC)")
+    if hors_catalogue:
+        log.warning(f"{hors_catalogue} coloris du flux GMC absents du catalogue : aucun contenu possible")
     stats = Counter()
 
     # 1. Nouveaux coloris : héritage ou règles
@@ -300,7 +326,9 @@ def main():
 
     resume = (f"Descriptions — nouveaux coloris : {stats['heritage']} hérités, {stats['regles']} par règles | "
               f"descriptions IA : {stats['description_ia']} | "
-              f"en revue : {stats['revue']} | à rédiger : {len(a_rediger)} | référentiel : {len(lignes)}\n\n"
+              f"en revue : {stats['revue']} | à rédiger : {len(a_rediger)} | référentiel : {len(lignes)}\n"
+              f"périmètre : {len(perimetre)} coloris (dont {sum(1 for c in perimetre.values() if c['_stock'] <= 0)} "
+              f"en stock boutique seulement) | flux GMC hors catalogue : {hors_catalogue}\n\n"
               f"{gemini.resume()}")
     log.info(f"✅ {resume}")
     if os.environ.get('GITHUB_STEP_SUMMARY'):
