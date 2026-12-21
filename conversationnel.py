@@ -266,8 +266,18 @@ def main():
     for c in coloris.values():
         if c['_stock'] > 0:
             parents_stock[c['parent']] += c['_stock']
+    # Modèles présents dans GMC sans stock web (offres en stock boutique seulement, LIA) :
+    # ajoutés avec un poids nul, donc traités après les modèles en stock web
+    boutique_seule = 0
+    for r in skus:
+        if r.get('EAN') in gtin_offre and r['MPN'] in coloris:
+            parent = coloris[r['MPN']]['parent']
+            if parent not in parents_stock:
+                parents_stock[parent] += 0
+                boutique_seule += 1
+    log.info(f"Q&R IA : {len(parents_stock)} modèles dans le périmètre, dont {boutique_seule} en stock boutique seulement")
 
-    # Q&R IA : uniquement les modèles en stock absents du référentiel
+    # Q&R IA : modèles en stock web ou présents dans GMC, absents du référentiel
     stats_ia, resume_ia = generer_qr_ia(ref_qr, parents_stock, coloris, ref_desc, par_parent)
     ecrire_csv(config.REF_QR, COLS_REF_QR, sorted(ref_qr.values(), key=lambda l: l['parent']))
 
@@ -296,7 +306,11 @@ def main():
             # Contenu éditorial (référentiel descriptions)
             if l_desc:
                 if l_desc['description']:
-                    type_source = '' if l_desc['origine'].startswith('manuel') else 'trained_algorithmic_media'
+                    # Texte généré (Gemini « +ia » ou rattrapage « +claude ») : déclaré IA.
+                    # Texte du site (import_initial) ou saisi à la main (manuel) : déclaré non généré.
+                    origine = l_desc['origine']
+                    type_source = ('trained_algorithmic_media' if ('+ia' in origine or '+claude' in origine)
+                                   else 'default')
                     cellules['structured_description'] = [f"{type_source}:{sous_attribut(l_desc['description'], 5000, toujours=True)}"]
                 cellules['product_highlight'] = [sous_attribut(l_desc[h], 150) for h in COLS_HL if l_desc[h]]
                 cellules['product_detail'] = [
@@ -345,7 +359,9 @@ def main():
     resume = (f"Enrichissement GMC — offres : {stats['offres']} (descriptions : {stats['avec_description']}, "
               f"Q&R : {stats['avec_qr']}, produits liés : "
               f"{stats['avec_liens']}) | Q&R IA cette nuit : {stats_ia['generees']} générées, {stats_ia['revue']} en revue, "
-              f"{stats_ia['en_attente']} en attente | référentiel Q&R : {dict(statuts)}\n\n{resume_ia}")
+              f"{stats_ia['en_attente']} en attente, {stats_ia['sans_contenu']} sans contenu | "
+              f"périmètre Q&R : {len(parents_stock)} modèles dont {boutique_seule} en stock boutique seulement | "
+              f"référentiel Q&R : {dict(statuts)}\n\n{resume_ia}")
     log.info(f"✅ {resume}")
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
